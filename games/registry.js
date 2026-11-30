@@ -11,5 +11,6 @@ export const GAMES = [
   {id: 'take-last', icon: '🍬', name: '抢最后一个', desc: '先在倒计时内往场上放物体，放得少的先手；轮流拿 1 或 2 个，拿走最后一个的人赢', players: '2 人', min: 2, max: 2, path: 'games/take-last/', colors: ['#ff86b5', '#e0488b']},
   {id: 'hero-guess', icon: '🕵️', name: '猜英雄', desc: '房主藏一个王者荣耀英雄，大家向 AI 提问推理（它不会直接说出名字），谁先报对英雄名谁得分。一个人也能测试', players: '1–10 人 · 抢答', min: 1, max: 10, path: 'games/hero-guess/', colors: ['#58657e', '#2b3347']},
   {id: 'cut-circle', icon: '✂️⚪', name: '切圆', desc: '轮流划线把圆切小，小球在里面反弹还会变大，谁切到球谁输', players: '2 人', min: 2, max: 2, path: 'games/cut-circle/', appIcon: '✂️', colors: ['#4fd09a', '#1e9a72']},
-  {id: 'reversi', icon: '⚫⚪', name: '黑白棋', desc: '夹住对方的棋子就翻成自己的颜色，最后子多的人赢', players: '2 人', min: 2, max: 2, path: 'games/reversi/', appIcon: '⚫', colors: ['#3fae6b', '#14532d']}
+  {id: 'reversi', icon: '⚫⚪', name: '黑白棋', desc: '夹住对方的棋子就翻成自己的颜色，最后子多的人赢', players: '2 人', min: 2, max: 2, path: 'games/reversi/', appIcon: '⚫', colors: ['#3fae6b', '#14532d']},
+  {id: 'undercover', icon: '🕶️', name: '谁是卧底', desc: '轮流在同一张画布上各画一笔，投票找出拿到不同词的卧底', players: '3–10 人', min: 3, max: 10, path: 'games/undercover/', colors: ['#c05c7e', '#5b2a4f']}
 ]

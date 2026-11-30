@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>谁是卧底</title>
+<link rel="stylesheet" href="../../shared/style.css">
+<style>
+  .top { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .top strong { font-size:16px; }
+  .top span { font-size:14px; color:var(--muted); text-align:right; }
+
+  #wordBox { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px;
+    padding:6px 6px 6px 14px; border:2px dashed var(--accent); border-radius:12px; }
+  #wordBox b { font-size:22px; color:var(--accent); }
+  #wordBox small { color:var(--muted); font-size:13px; }
+
+  .btn { min-height:44px; padding:8px 14px; border:1px solid var(--line); border-radius:10px;
+    background:var(--card); color:var(--text); font:inherit; cursor:pointer; touch-action:manipulation; }
+  .btn.main { display:block; width:100%; margin-top:10px; border:0; background:var(--accent); color:#fff; font-weight:700; }
+  .btn.sel { border:2px solid var(--accent); }
+  .btn:disabled { opacity:.45; cursor:not-allowed; }
+
+  #banner { text-align:center; font-size:18px; font-weight:700; margin:12px 0 2px; }
+  #banner.ok { color:var(--ok); } #banner.warn { color:var(--warn); }
+  #sub { text-align:center; color:var(--muted); font-size:14px; min-height:21px; margin-bottom:8px; white-space:pre-line; }
+
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-bottom:8px; }
+  .bar i { display:block; height:100%; width:100%; background:var(--accent); }
+  .bar.low i { background:var(--bad); }
+
+  #cv { width:100%; aspect-ratio:1; height:auto; display:block; background:#fff;
+    border:3px solid var(--line); border-radius:12px; }
+  #cv.can { touch-action:none; cursor:crosshair; }
+
+  #list { list-style:none; margin:10px 0 0; padding:0; display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  #list button { display:flex; align-items:center; gap:6px; width:100%; min-height:44px; padding:6px 8px;
+    border:2px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); font:inherit;
+    font-size:14px; text-align:left; cursor:pointer; touch-action:manipulation; }
+  #list button.turn { border-color:var(--accent); background:rgba(47,111,237,.1); }
+  #list button.sel { border-color:var(--warn); background:rgba(199,122,0,.12); }
+  #list button.out { opacity:.5; }
+  #list .dot { width:14px; height:14px; border-radius:50%; flex:none; box-shadow:0 0 0 1px var(--line); }
+  #list .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #list .tag { flex:none; font-size:11px; color:var(--muted); white-space:nowrap; }
+
+  #rounds { display:flex; gap:6px; justify-content:center; margin-top:8px; }
+  #rounds .btn { min-width:48px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" id="back" href="../../">← 返回游戏厅</a>
+  <h1>🕶️ 谁是卧底</h1>
+
+  <div id="lobby"></div>
+
+  <div class="card">
+    <div class="top"><strong id="title">准备中</strong><span id="who"></span></div>
+    <div id="wordBox" hidden>
+      <div><small>你的词</small><br><b id="word"></b></div>
+      <button class="btn" type="button" id="hide">隐藏</button>
+    </div>
+    <div id="banner">正在连接…</div>
+    <div id="sub"></div>
+    <div class="bar" id="bar" hidden><i id="barFill"></i></div>
+    <div id="stage" hidden><canvas id="cv"></canvas></div>
+    <ul id="list"></ul>
+    <button class="btn main" type="button" id="voteBtn" hidden></button>
+    <button class="btn main" type="button" id="closeVote" hidden>结束投票（房主）</button>
+    <div id="setup" hidden>
+      <div class="muted" style="text-align:center">第一次投票前画几轮</div>
+      <div id="rounds"></div>
+    </div>
+    <button class="btn main" type="button" id="start" hidden></button>
+  </div>
+  <div class="muted">3–10 人。每人拿到一个词，其中一人（卧底）的词和别人不一样但很接近，自己并不知道。大家轮流在同一张画布上画，<b>每次只能画一笔</b>（手指一抬起就换人），不能写字。画完几轮后投票：投中卧底，平民赢；投错的人出局，再画一轮再投；只剩 2 人时卧底赢。平票时在平票的人里重投，再平票卧底赢。</div>
+</main>
+
+<script type="module">
+import {createLobby} from '../../shared/lobby.js'
+import {CONFIG} from './config.js'
+import {PAIRS} from './words.js'
+import {newGame, wordOf, nextTurn, castVote, closeVote, removePlayer, canVote} from './logic.js'
+
+const $ = id => document.getElementById(id)
+$('back').href = '../../' + location.search
+
+const SIZE = 600
+const COLORS = ['#d6453d', '#2f6fed', '#1a9b52', '#f59e0b', '#8b5cf6', '#ec4899', '#0891b2', '#8b5a2b', '#1d2433', '#84a40f']
+const isId = x => typeof x === 'string' && x.length > 0 && x.length < 100
+const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
+const quiet = p => { if (p && p.catch) p.catch(() => {}) }
+
+// ================= 联机状态 =================
+// 房主的页面是主机：发词、记笔画、计票。其他人只发"我的一笔""我的一票"，按主机广播的状态显示。
+let room = null, selfId = null
+let stAct, wordAct, strokeAct, liveAct, reqAct
+const peers = new Set()
+const players = () => (selfId ? [selfId, ...peers] : [...peers]).sort()
+const hostId = () => (room && room.host) || players()[0]
+const isHost = () => !!selfId && hostId() === selfId
+const nameOf = id => {
+  const n = (room && room.names && room.names[id]) || (view && view.names[id])
+  if (n) return n
+  const i = players().indexOf(id)
+  return '玩家' + (i >= 0 ? i + 1 : '?')
+}
+
+let view = null        // 所有人看到的公共状态
+let myWord = null      // {g, w}
+let strokes = []       // 已确认的笔画 [{by, p:[x,y,...]}]
+let live = null        // 别人正在画、还没确认的一笔 {n, by, p}
+let endsAt = 0
+
+// ---------- 只有主机用 ----------
+let H = null           // {sid, ver, g, game, names, rounds}
+let hostStrokes = []
+let turnEnds = 0
+const lastNeed = new Map()
+const used = new Set()
+let rounds = CONFIG.DEFAULT_ROUNDS
+
+function becomeHost() {
+  H = {sid: Math.random().toString(36).slice(2, 10), ver: 0, g: 0, game: null, names: {}}
+  hostStrokes = []; lastNeed.clear()
+  view = null; myWord = null; strokes = []; live = null; sel = null
+  publish()
+}
+// 房主身份变化时切换（上一任房主离开后，词和票都随他丢失，所以从头开始）
+function checkHost() {
+  if (!selfId) return
+  if (isHost() && !H) becomeHost()
+  else if (!isHost() && H) H = null
+}
+
+function publicState() {
+  const s = H.game
+  const v = {sid: H.sid, ver: H.ver, g: H.g, phase: s ? s.phase : 'idle', names: H.names, n: hostStrokes.length}
+  if (!s) return v
+  Object.assign(v, {order: s.order, alive: s.alive, round: s.round, left: s.left, turn: s.turn, turnNo: s.turnNo,
+    cands: s.cands, last: s.last, voted: Object.keys(s.votes)})
+  if (s.phase === 'draw') v.ms = Math.max(0, turnEnds - Date.now())
+  if (s.phase === 'over') Object.assign(v, {result: s.result, spy: s.spy, civWord: s.civWord, spyWord: s.spyWord})
+  return v
+}
+function publish() {
+  H.ver++
+  const v = publicState()
+  quiet(stAct.send(v))
+  applyState(structuredClone(v))
+}
+
+// 主机改动游戏后调用：换人了就重新计时
+function hostChange(fn) {
+  const before = H.game.turnNo
+  fn(H.game)
+  if (H.game.turnNo !== before) turnEnds = Date.now() + CONFIG.TURN_SECONDS * 1000
+  publish()
+}
+
+function startGame() {
+  if (!H || (H.game && H.game.phase !== 'over') || players().length < CONFIG.MIN_PLAYERS) return
+  let pool = PAIRS.filter((_, i) => !used.has(i))
+  if (!pool.length) { used.clear(); pool = PAIRS }
+  const pair = pool[Math.floor(Math.random() * pool.length)]
+  used.add(PAIRS.indexOf(pair))
+  const ids = players().slice(0, 10)
+  H.g++
+  H.names = Object.fromEntries(ids.map(id => [id, nameOf(id)]))
+  H.game = newGame(ids, rounds, pair)
+  hostStrokes = []
+  turnEnds = Date.now() + CONFIG.TURN_SECONDS * 1000
+  publish()
+  for (const id of ids) sendWord(id)
+}
+function sendWord(id) {
+  if (!H.game || !H.game.order.includes(id)) return
+  const m = {sid: H.sid, g: H.g, w: wordOf(H.game, id)}
+  if (id === selfId) { myWord = m; render() } else quiet(wordAct.send(m, {target: id}))
+}
+
+const cleanPoints = p => {
+  if (!Array.isArray(p) || p.length < 4 || p.length % 2 || p.length > CONFIG.MAX_POINTS * 2) return null
+  return p.every(v => int(v, 0, SIZE)) ? p.slice() : null
+}
+const strokeLength = p => { let n = 0; for (let i = 2; i < p.length; i += 2) n += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]); return n }
+
+// 主机处理任何玩家（含自己）的请求
+function hostRequest(from, d) {
+  if (!H || !d || typeof d !== 'object') return
+  if (d.k === 'need') {
+    const now = Date.now()
+    if (now - (lastNeed.get(from) || 0) < 1500) return
+    lastNeed.set(from, now)
+    quiet(stAct.send(publicState(), {target: from}))
+    sendWord(from)
+    const have = int(d.have, 0, hostStrokes.length) ? d.have : 0
+    for (let i = have; i < hostStrokes.length; i++) quiet(strokeAct.send({sid: H.sid, g: H.g, i, ...hostStrokes[i]}, {target: from}))
+    return
+  }
+  const s = H.game
+  if (!s || d.sid !== H.sid || d.g !== H.g) return
+  if (d.k === 'stroke') {
+    if (s.phase !== 'draw' || s.turn !== from || d.turnNo !== s.turnNo) return
+    const p = cleanPoints(d.p)
+    if (!p || strokeLength(p) < CONFIG.MIN_STROKE) return
+    const item = {by: from, p}
+    const i = hostStrokes.push(item) - 1
+    quiet(strokeAct.send({sid: H.sid, g: H.g, i, ...item}))
+    if (from !== selfId) addStroke(i, item)
+    else strokes[i] = item
+    hostChange(nextTurn)
+  } else if (d.k === 'vote') {
+    if (d.turnNo !== s.turnNo || d.re !== !!s.cands || !canVote(s, from, d.to) || s.votes[from]) return
+    hostChange(g => castVote(g, from, d.to))
+  }
+}
+function request(d) {
+  if (isHost()) hostRequest(selfId, d)
+  else if (selfId && hostId()) quiet(reqAct.send(d, {target: hostId()}))
+}
+
+// ================= 接收状态 =================
+function applyState(v) {
+  const prev = view
+  const newGameNow = !prev || prev.sid !== v.sid || prev.g !== v.g
+  if (!newGameNow && v.ver < prev.ver) return
+  if (newGameNow) { strokes = []; live = null; sel = null; mine = null; hidden = false; myVote = null }
+  view = v
+  if (v.phase === 'draw') endsAt = Date.now() + Math.min(v.ms || 0, CONFIG.TURN_SECONDS * 1000)
+  if (!prev || prev.turnNo !== v.turnNo) {
+    live = null
+    mine = null
+  }
+  if (!prev || prev.phase !== v.phase || !!prev.cands !== !!v.cands) { sel = null; myVote = null }
+  if (myVote && v.phase === 'vote' && !v.voted.includes(selfId) && prev && prev.voted.includes(selfId)) myVote = null  // 投的人离开了，要重投
+  if (sel && v.alive && v.phase === 'vote' && !v.alive.includes(sel)) sel = null
+  render(); paint()
+}
+function addStroke(i, item) {
+  strokes[i] = item
+  if (live && live.by === item.by) live = null
+  paint()
+}
+const strokeCount = () => { let n = 0; while (strokes[n]) n++; return n }
+
+// ================= 画布 =================
+const cv = $('cv'), ctx = cv.getContext('2d')
+cv.width = cv.height = SIZE
+let mine = null        // 我这回合的一笔 {p, drawing, sent, turnNo, lastLive}
+let sel = null         // 点选的玩家（高亮他的笔画 / 投票对象）
+let myVote = null, hidden = false
+
+const colorOf = id => COLORS[view && view.order ? Math.max(0, view.order.indexOf(id)) % COLORS.length : 0]
+const canDraw = () => !!view && view.phase === 'draw' && view.turn === selfId && !(mine && (mine.sent || mine.done))
+
+function line(by, p) {
+  ctx.globalAlpha = sel && by !== sel ? 0.12 : 1
+  ctx.strokeStyle = colorOf(by); ctx.lineWidth = 7; ctx.lineCap = ctx.lineJoin = 'round'
+  ctx.beginPath(); ctx.moveTo(p[0], p[1])
+  for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1])
+  if (p.length === 2) ctx.lineTo(p[0] + .1, p[1])
+  ctx.stroke(); ctx.globalAlpha = 1
+}
+function paint() {
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, SIZE, SIZE)
+  strokes.forEach(s => s && line(s.by, s.p))
+  if (live) line(live.by, live.p)
+  if (mine && mine.p.length) line(selfId, mine.p)
+}
+
+const pos = e => {
+  const r = cv.getBoundingClientRect(), b = cv.clientLeft
+  const f = v => Math.round(Math.min(SIZE, Math.max(0, v)))
+  return [f((e.clientX - r.left - b) * SIZE / cv.clientWidth), f((e.clientY - r.top - b) * SIZE / cv.clientHeight)]
+}
+function sendLive(force) {
+  if (!mine || !view) return
+  const now = Date.now()
+  if (!force && now - mine.lastLive < 80) return
+  const p = mine.p.slice(mine.liveN)
+  if (!p.length) return
+  mine.liveN = mine.p.length; mine.lastLive = now
+  quiet(liveAct.send({sid: view.sid, g: view.g, turnNo: view.turnNo, p}))
+}
+cv.addEventListener('pointerdown', e => {
+  if (!canDraw() || (mine && mine.drawing)) return
+  e.preventDefault()
+  try { cv.setPointerCapture(e.pointerId) } catch {}
+  sel = null
+  mine = {p: pos(e), drawing: true, sent: false, done: false, pid: e.pointerId, lastLive: 0, liveN: 0}
+  paint(); render()
+})
+cv.addEventListener('pointermove', e => {
+  if (!mine || !mine.drawing || e.pointerId !== mine.pid) return
+  e.preventDefault()
+  const [x, y] = pos(e), n = mine.p.length
+  if (Math.hypot(x - mine.p[n - 2], y - mine.p[n - 1]) < 3) return
+  mine.p.push(x, y); paint(); sendLive(false)
+  if (mine.p.length >= CONFIG.MAX_POINTS * 2) finishStroke()     // 一笔太长：到此为止
+})
+function finishStroke() {
+  if (!mine || !mine.drawing) return
+  mine.drawing = false
+  if (strokeLength(mine.p) < CONFIG.MIN_STROKE) { mine = null; paint(); render(); return }   // 误触，重新画
+  sendLive(true)
+  mine.done = true
+  submitStroke(); render()
+}
+function submitStroke() {
+  if (!mine || !mine.done || !view) return
+  mine.sent = Date.now()
+  request({k: 'stroke', sid: view.sid, g: view.g, turnNo: view.turnNo, p: mine.p})
+}
+const up = e => { if (mine && e.pointerId === mine.pid) finishStroke() }
+cv.addEventListener('pointerup', up)
+cv.addEventListener('pointercancel', up)
+
+// ================= 界面 =================
+function row(id, v) {
+  const li = document.createElement('li'), b = document.createElement('button')
+  b.type = 'button'
+  const dot = document.createElement('span'); dot.className = 'dot'
+  const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = nameOf(id) + (id === selfId ? '（我）' : '')
+  const tag = document.createElement('span'); tag.className = 'tag'
+  if (v.phase === 'idle') { dot.hidden = true; tag.textContent = id === hostId() ? '房主' : '' }
+  else {
+    dot.style.background = colorOf(id)
+    const out = !v.alive.includes(id)
+    const got = v.last ? v.last.votes.filter(([, t]) => t === id).length : 0
+    if (out && v.phase !== 'over') b.classList.add('out')
+    if (v.turn === id) b.classList.add('turn')
+    if (sel === id) b.classList.add('sel')
+    if (v.phase === 'over') tag.textContent = (id === v.spy ? '🕶️卧底' : '平民') + (got ? ` ${got}票` : '')
+    else if (out) tag.textContent = '出局'
+    else if (v.phase === 'vote') tag.textContent = v.voted.includes(id) ? '已投' : ''
+    else tag.textContent = v.turn === id ? '✏️' : ''
+    b.onclick = () => {
+      if (mine && mine.drawing) return
+      sel = sel === id ? null : id
+      render(); paint()
+    }
+  }
+  b.append(dot, nm, tag); li.appendChild(b)
+  return li
+}
+
+function lastVoteText(v) {
+  if (!v.last) return ''
+  return v.last.votes.map(([a, b]) => `${nameOf(a)}→${nameOf(b)}`).join('，')
+}
+
+function render() {
+  const v = view
+  const n = players().length
+  const list = $('list'); list.textContent = ''
+  const banner = $('banner'), sub = $('sub')
+  banner.className = ''; sub.textContent = ''
+  const phase = v ? v.phase : null
+  const inGame = !!v && phase !== 'idle' && v.order.includes(selfId)
+  const alive = inGame && v.alive.includes(selfId)
+
+  $('stage').hidden = !v || phase === 'idle'
+  $('bar').hidden = phase !== 'draw'
+  const showWord = inGame && myWord && myWord.sid === v.sid && myWord.g === v.g
+  $('wordBox').hidden = !showWord
+  if (showWord) { $('word').textContent = hidden ? '＊＊＊' : myWord.w; $('hide').textContent = hidden ? '显示' : '隐藏' }
+  cv.classList.toggle('can', canDraw())
+  cv.style.borderColor = canDraw() ? colorOf(selfId) : ''
+
+  const startable = isHost() && (phase === 'idle' || phase === 'over')
+  $('setup').hidden = !startable
+  $('start').hidden = !startable
+  if (startable) {
+    $('start').disabled = n < CONFIG.MIN_PLAYERS
+    $('start').textContent = n < CONFIG.MIN_PLAYERS ? `至少需要 ${CONFIG.MIN_PLAYERS} 人（现在 ${n} 人）` : phase === 'over' ? '再来一局' : '开始游戏'
+    document.querySelectorAll('#rounds .btn').forEach(b => b.classList.toggle('sel', +b.dataset.n === rounds))
+  }
+  $('voteBtn').hidden = !(phase === 'vote' && alive && !v.voted.includes(selfId))
+  $('closeVote').hidden = !(phase === 'vote' && isHost() && v.voted.length > 0)
+
+  $('title').textContent = !v || phase === 'idle' ? '准备中' : phase === 'draw' ? `第 ${v.round} 轮` : phase === 'vote' ? '投票' : '本局结束'
+  $('who').textContent = !v || phase === 'idle' ? `${n} 人在场`
+    : !inGame ? '本局进行中，下一局加入' : !alive && phase !== 'over' ? '你已出局，旁观中' : phase === 'draw' ? (v.left === 1 ? '画完这轮就投票' : `还有 ${v.left} 轮投票`) : ''
+
+  if (!v) { banner.textContent = n < 2 ? '等其他玩家加入…' : '等待房主…'; return }
+
+  if (phase === 'idle') {
+    banner.textContent = isHost() ? '你是房主' : '等房主开始…'
+    sub.textContent = `${CONFIG.MIN_PLAYERS}–10 人`
+  } else if (phase === 'draw') {
+    if (v.turn === selfId) {
+      banner.textContent = mine && mine.done ? '已画好，提交中…' : '轮到你：画一笔'
+      sub.textContent = '手指一抬起就换下一位，不能写字'
+    } else {
+      banner.textContent = `${nameOf(v.turn)} 在画…`
+    }
+    if (v.last && !v.last.tie && v.last.out) {
+      sub.textContent = `${nameOf(v.last.out)} 出局，他不是卧底！` + (sub.textContent ? '\n' + sub.textContent : '')
+    }
+  } else if (phase === 'vote') {
+    banner.className = 'warn'
+    banner.textContent = v.cands ? '平票！请在平票的人里重投' : '谁是卧底？'
+    const progress = `已投 ${v.voted.length}/${v.alive.length}`
+    sub.textContent = (v.cands ? `平票：${v.cands.map(nameOf).join('、')}\n` : '') +
+      (alive && !v.voted.includes(selfId) ? `点名字可以只看他画的笔画 · ${progress}` : myVote ? `你投给了 ${nameOf(myVote)} · ${progress}` : progress)
+    const ok = sel && canVote({phase: 'vote', alive: v.alive, cands: v.cands}, selfId, sel)
+    $('voteBtn').disabled = !ok
+    $('voteBtn').textContent = ok ? `投给 ${nameOf(sel)}` : '先点一个名字'
+  } else {
+    const civ = v.result.winner === 'civ'
+    banner.className = civ ? 'ok' : 'warn'
+    const WHY = {caught: '卧底被找出来了', survived: '卧底活到了最后', tie: '两次平票', spyLeft: '卧底离开了', fewLeft: '剩下的人太少了'}
+    banner.textContent = `${civ ? '🎉 平民胜利' : '🕶️ 卧底胜利'}：${WHY[v.result.why] || ''}`
+    sub.textContent = `卧底是 ${nameOf(v.spy)}\n平民词：${v.civWord} · 卧底词：${v.spyWord}` + (v.last ? `\n最后一次投票：${lastVoteText(v)}` : '')
+  }
+  for (const id of (phase === 'idle' ? players() : v.order)) list.appendChild(row(id, v))
+}
+
+for (const r of CONFIG.ROUND_CHOICES) {
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = r; b.dataset.n = r
+  b.onclick = () => { rounds = r; render() }
+  $('rounds').appendChild(b)
+}
+$('start').onclick = startGame
+$('hide').onclick = () => { hidden = !hidden; render() }
+$('voteBtn').onclick = () => {
+  if (!view || view.phase !== 'vote' || !sel) return
+  const to = sel
+  myVote = to; sel = null
+  request({k: 'vote', sid: view.sid, g: view.g, turnNo: view.turnNo, re: !!view.cands, to})
+  render(); paint()
+}
+$('closeVote').onclick = () => { if (H && H.game && H.game.phase === 'vote') hostChange(closeVote) }
+
+// ================= 定时器 =================
+let lastAsk = 0
+setInterval(() => {
+  checkHost()
+  const now = Date.now()
+  if (view && view.phase === 'draw') {
+    const ms = Math.max(0, endsAt - now)
+    $('barFill').style.width = (ms / CONFIG.TURN_SECONDS / 10) + '%'
+    $('bar').classList.toggle('low', ms <= 10000)
+    if (ms === 0 && mine && mine.drawing) finishStroke()
+    if (mine && mine.done && now - mine.sent > 2000) submitStroke()      // 主机没确认就重发
+    if (H && H.game && H.game.phase === 'draw' && now > turnEnds + 1500) hostChange(nextTurn)   // 超时跳过
+  }
+  // 缺状态、缺词或缺笔画时向房主补要
+  if (!H && selfId && peers.size && now - lastAsk > 2000) {
+    const missing = !view || strokeCount() < view.n ||
+      (view.phase !== 'idle' && view.order.includes(selfId) && !(myWord && myWord.sid === view.sid && myWord.g === view.g))
+    if (missing) { lastAsk = now; request({k: 'need', have: view ? strokeCount() : 0}) }
+  }
+}, 250)
+// 保底心跳：万一有状态消息丢了，几秒内补上
+setInterval(() => { if (H && peers.size) quiet(stAct.send(publicState())) }, 3000)
+
+// ================= 联机 =================
+function onJoin(id) {
+  if (!isId(id) || id === selfId || peers.has(id)) return
+  peers.add(id)
+  checkHost()
+  if (H) quiet(stAct.send(publicState(), {target: id}))
+  render()
+}
+function onLeave(id) {
+  if (!peers.delete(id)) return
+  lastNeed.delete(id)
+  if (live && live.by === id) live = null
+  const wasHost = !!H
+  checkHost()
+  if (wasHost && H) {
+    if (H.game && H.game.phase !== 'over' && H.game.alive.includes(id)) hostChange(s => removePlayer(s, id))
+    else publish()
+  }
+  render(); paint()
+}
+
+await createLobby({
+  gameId: 'undercover',
+  container: $('lobby'),
+  maxPlayers: 10,
+  onPeerJoin: onJoin,
+  onPeerLeave: onLeave,
+  setup(r) {
+    room = r
+    stAct = r.makeAction('st')
+    wordAct = r.makeAction('word')
+    strokeAct = r.makeAction('stroke')
+    liveAct = r.makeAction('live')
+    reqAct = r.makeAction('req')
+    Promise.resolve(r.getSelf()).then(s => { selfId = s.peerId; checkHost(); render() })
+
+    const fromHost = peerId => selfId && peers.has(peerId) && peerId === hostId() && !isHost()
+
+    stAct.onMessage((d, {peerId}) => {
+      if (!fromHost(peerId) || !d || typeof d !== 'object') return
+      if (typeof d.sid !== 'string' || !int(d.ver, 1, 1e9) || !int(d.g, 0, 1e6) || !int(d.n, 0, 1000)) return
+      if (!['idle', 'draw', 'vote', 'over'].includes(d.phase) || !d.names || typeof d.names !== 'object') return
+      if (d.phase !== 'idle') {
+        if (![d.order, d.alive, d.voted].every(a => Array.isArray(a) && a.length <= 10 && a.every(isId))) return
+        if (d.cands != null && !Array.isArray(d.cands)) return
+        if (d.last != null && !(Array.isArray(d.last.votes) && d.last.votes.every(Array.isArray))) return
+        if (d.phase === 'over' && !d.result) return
+      }
+      if (view && view.sid === d.sid && d.ver === view.ver) return     // 心跳重复，忽略
+      applyState(d)
+    })
+    wordAct.onMessage((d, {peerId}) => {
+      if (!fromHost(peerId) || !d || typeof d.w !== 'string' || typeof d.sid !== 'string' || !int(d.g, 1, 1e6)) return
+      myWord = {sid: d.sid, g: d.g, w: d.w.slice(0, 12)}
+      render()
+    })
+    strokeAct.onMessage((d, {peerId}) => {
+      if (!fromHost(peerId) || !d || !view || d.sid !== view.sid || d.g !== view.g || !int(d.i, 0, 999) || !isId(d.by)) return
+      const p = cleanPoints(d.p)
+      if (p) addStroke(d.i, {by: d.by, p})
+    })
+    liveAct.onMessage((d, {peerId}) => {
+      if (!peers.has(peerId) || !d || !view || view.phase !== 'draw' || view.turn !== peerId) return
+      if (d.sid !== view.sid || d.g !== view.g || d.turnNo !== view.turnNo) return
+      if (!Array.isArray(d.p) || d.p.length > CONFIG.MAX_POINTS * 2 || !d.p.every(v => int(v, 0, SIZE))) return
+      if (!live || live.by !== peerId) live = {by: peerId, p: []}
+      if (live.p.length + d.p.length <= CONFIG.MAX_POINTS * 2) live.p.push(...d.p)
+      paint()
+    })
+    reqAct.onMessage((d, {peerId}) => { if (peers.has(peerId)) hostRequest(peerId, d) })
+  }
+})
+</script>
+</body>
+</html>
