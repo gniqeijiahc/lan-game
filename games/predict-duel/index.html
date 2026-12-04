@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>预判对决</title>
+<link rel="stylesheet" href="../../shared/style.css">
+<style>
+  .top { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .top strong { font-size:16px; }
+  .top span { font-size:15px; color:var(--muted); text-align:right; font-variant-numeric:tabular-nums; }
+  .top span.low { color:var(--bad); font-weight:700; }
+
+  #list { list-style:none; margin:8px 0 0; padding:0; display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  #list li { display:flex; align-items:center; gap:6px; min-width:0; padding:4px 8px; border:1px solid var(--line); border-radius:10px; font-size:13px; }
+  #list li.out { opacity:.45; }
+  #list .dot { width:12px; height:12px; border-radius:50%; flex:none; }
+  #list .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #list .hp { flex:none; color:var(--bad); letter-spacing:1px; }
+  #list .ok { flex:none; color:var(--ok); font-weight:700; }
+
+  #banner { text-align:center; font-size:18px; font-weight:700; margin:10px 0 2px; }
+  #banner.ok { color:var(--ok); } #banner.warn { color:var(--warn); }
+  #sub { text-align:center; color:var(--muted); font-size:14px; min-height:21px; margin-bottom:8px; white-space:pre-line; }
+
+  #board { display:block; width:100%; height:auto; touch-action:manipulation; }
+  .cell { fill:rgba(128,128,128,.13); }
+  .cell.gone { fill:rgba(128,128,128,.03); }
+  .cell.warn { fill:rgba(214,69,61,.28); animation:blink 1s ease-in-out infinite; }
+  .cell.path { fill:rgba(214,69,61,.38); }
+  .cell.can { cursor:pointer; }
+  .ring { fill:none; stroke:var(--accent); stroke-width:4; pointer-events:none; }
+  .ring.sel { fill:var(--accent); fill-opacity:.35; stroke-width:6; }
+  .tok { transition:transform .6s ease; pointer-events:none; }
+  .tok circle { stroke:var(--card); stroke-width:4; }
+  .tok.me circle { stroke:var(--text); }
+  .tok text { fill:#fff; font-size:34px; font-weight:700; text-anchor:middle; dominant-baseline:central; }
+  .tok.hit circle { animation:flash .3s ease-in-out 4; }
+  .shot { stroke-width:9; stroke-linecap:round; opacity:.85; pointer-events:none; }
+  .boom { font-size:56px; text-anchor:middle; dominant-baseline:central; pointer-events:none; }
+  @keyframes blink { 50% { fill:rgba(214,69,61,.08); } }
+  @keyframes flash { 50% { fill:#fff; } }
+
+  .btn { min-height:48px; padding:8px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); font:inherit; cursor:pointer; touch-action:manipulation; }
+  .btn.sel { border:2px solid var(--accent); background:rgba(47,111,237,.14); font-weight:700; }
+  .btn.main { display:block; width:100%; margin-top:10px; border:0; background:var(--accent); color:#fff; font-weight:700; }
+  .btn:disabled { opacity:.4; cursor:not-allowed; }
+  .modes { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  #pad { display:grid; grid-template-columns:repeat(3,60px); justify-content:center; gap:6px; margin-top:10px; }
+  #pad .btn { padding:0; font-size:24px; min-height:52px; }
+  #pad span { display:flex; align-items:center; justify-content:center; font-size:20px; color:var(--muted); }
+  #hint { text-align:center; margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" id="back" href="../../">← 返回游戏厅</a>
+  <h1>💥 预判对决</h1>
+
+  <div id="lobby"></div>
+
+  <div class="card">
+    <div class="top"><strong id="title">准备中</strong><span id="clock"></span></div>
+    <ul id="list"></ul>
+    <div id="banner">正在连接…</div>
+    <div id="sub"></div>
+    <svg id="board" viewBox="0 0 700 700" role="img" aria-label="棋盘"></svg>
+    <div id="controls" hidden>
+      <div class="modes">
+        <button class="btn" type="button" id="mMove">🚶 移动</button>
+        <button class="btn" type="button" id="mFire">💥 开炮</button>
+      </div>
+      <div id="pad" hidden></div>
+      <div class="muted" id="hint"></div>
+      <button class="btn main" type="button" id="confirm"></button>
+    </div>
+    <button class="btn main" type="button" id="start" hidden></button>
+  </div>
+  <div class="muted">2–6 人，每人 3 条命。每回合所有人同时秘密选择：<b>移动</b>（上下左右一格或原地不动）或<b>开炮</b>（8 个方向）。揭晓时<b>先走位、再开炮</b>，所以要打对方下一步会在的地方。炮弹打中第一个人就停；一回合最多因中炮扣 1 条命；开炮后下一回合只能移动。两人撞向同一格或想互换位置，都退回原位。每 5 回合最外圈塌掉（先闪红），塌时站在上面扣 1 条命。缩到 3×3 后再过 10 回合，剩余命最多的人赢。</div>
+</main>
+
+<script type="module">
+import {createLobby} from '../../shared/lobby.js'
+import {CONFIG} from './config.js'
+import {newGame, aliveIds, cleanAction, resolve, removePlayer, trace, inside, willShrink, MOVES, DIRS} from './logic.js'
+
+const $ = id => document.getElementById(id)
+$('back').href = '../../' + location.search
+
+const COLORS = ['#d6453d', '#2f6fed', '#1a9b52', '#d98a00', '#8b5cf6', '#0891b2']
+const ARROWS = ['↖', '↑', '↗', '←', '→', '↙', '↓', '↘']      // 和 logic.js 的 DIRS 顺序一致
+const isId = x => typeof x === 'string' && x.length > 0 && x.length < 100
+const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
+const quiet = p => { if (p && p.catch) p.catch(() => {}) }
+
+// ================= 联机状态 =================
+// 房主的页面是主机：收大家的秘密选择、到时间结算、广播结果。别人在揭晓前只知道"谁已确定"。
+let room = null, selfId = null, stAct, reqAct
+const peers = new Set()
+const players = () => (selfId ? [selfId, ...peers] : [...peers]).sort()
+const hostId = () => (room && room.host) || players()[0]
+const isHost = () => !!selfId && hostId() === selfId
+const nameOf = id => {
+  const n = (room && room.names && room.names[id]) || (view && view.names[id])
+  if (n) return n
+  const i = players().indexOf(id)
+  return '玩家' + (i >= 0 ? i + 1 : '?')
+}
+
+let view = null          // 所有人看到的公共状态
+let endsAt = 0
+
+// ---------- 只有主机用 ----------
+let H = null             // {sid, ver, g, game, names, choices, ev, showing}
+let deadline = 0
+const lastNeed = new Map()
+
+function becomeHost() {
+  H = {sid: Math.random().toString(36).slice(2, 10), ver: 0, g: 0, game: null, names: {}, choices: {}, ev: null, showing: false}
+  lastNeed.clear(); view = null
+  publish()
+}
+// 房主换人后，没揭晓的选择随上一任丢失，所以从头开始
+function checkHost() {
+  if (!selfId) return
+  if (isHost() && !H) becomeHost()
+  else if (!isHost() && H) H = null
+}
+function publicState() {
+  const s = H.game
+  const v = {sid: H.sid, ver: H.ver, g: H.g, names: H.names, phase: !s ? 'idle' : H.showing ? 'show' : s.phase}
+  if (!s) return v
+  Object.assign(v, {turn: s.turn, inset: s.inset, order: s.order, pl: s.pl, ready: Object.keys(H.choices),
+    ms: Math.max(0, deadline - Date.now())})
+  if (v.phase === 'show') v.ev = H.ev
+  if (s.result) v.result = s.result
+  return structuredClone(v)
+}
+function publish() {
+  H.ver++
+  const v = publicState()
+  quiet(stAct.send(v))
+  applyState(structuredClone(v))
+}
+function startGame() {
+  if (!H || (H.game && (H.game.phase !== 'over' || H.showing)) || players().length < CONFIG.MIN_PLAYERS) return
+  const ids = players().slice(0, CONFIG.MAX_PLAYERS)
+  // 打乱颜色和结算顺序
+  for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]] }
+  H.g++
+  H.names = Object.fromEntries(ids.map(id => [id, nameOf(id)]))
+  H.game = newGame(ids)
+  H.choices = {}; H.ev = null; H.showing = false
+  deadline = Date.now() + CONFIG.PICK_SECONDS * 1000
+  publish()
+}
+const allReady = () => aliveIds(H.game).every(id => H.choices[id])
+function reveal() {
+  H.ev = resolve(H.game, H.choices)
+  H.choices = {}; H.showing = true
+  deadline = Date.now() + CONFIG.SHOW_MS
+  publish()
+}
+function endShow() {
+  H.showing = false
+  deadline = Date.now() + CONFIG.PICK_SECONDS * 1000
+  publish()
+}
+function hostRequest(from, d) {
+  if (!H || !d || typeof d !== 'object') return
+  if (d.k === 'need') {
+    const now = Date.now()
+    if (now - (lastNeed.get(from) || 0) < 1500) return
+    lastNeed.set(from, now)
+    quiet(stAct.send(publicState(), {target: from}))
+    return
+  }
+  const s = H.game
+  if (d.k !== 'pick' || !s || H.showing || s.phase !== 'pick' || d.sid !== H.sid || d.g !== H.g || d.turn !== s.turn) return
+  const a = cleanAction(s, from, d.a)
+  if (!a) return
+  const fresh = !H.choices[from]
+  H.choices[from] = a
+  if (allReady()) reveal()
+  else if (fresh) publish()
+}
+function request(d) {
+  if (isHost()) hostRequest(selfId, d)
+  else if (selfId && hostId()) quiet(reqAct.send(d, {target: hostId()}))
+}
+
+// ================= 我这回合的选择 =================
+let mode = 'move', pick = null, sent = null, sentAt = 0     // pick: 正在编辑的行动；sent: 已确定的行动
+const me = () => view && view.pl && view.pl[selfId]
+const picking = () => !!view && view.phase === 'pick' && !!me() && me().hp > 0
+const sameAct = (a, b) => !!a && !!b && a.t === b.t && a.dx === b.dx && a.dy === b.dy
+const stay = () => ({t: 'move', dx: 0, dy: 0})
+function submit() {
+  if (!picking() || !pick) return
+  sent = {...pick}; sentAt = Date.now()
+  request({k: 'pick', sid: view.sid, g: view.g, turn: view.turn, a: sent})
+  render()
+}
+function setMode(m) {
+  if (!picking() || (m === 'fire' && me().reload)) return
+  mode = m
+  pick = m === 'move' ? stay() : null
+  render(); draw()
+}
+function setPick(a) {
+  if (!picking() || !cleanAction(view, selfId, a)) return
+  pick = a
+  render(); draw()
+}
+
+// ================= 接收状态 =================
+function applyState(v) {
+  const prev = view
+  const fresh = !prev || prev.sid !== v.sid || prev.g !== v.g
+  if (!fresh && v.ver < prev.ver) return
+  view = v
+  endsAt = Date.now() + Math.min(v.ms || 0, CONFIG.PICK_SECONDS * 1000)
+  if (fresh || prev.turn !== v.turn || prev.phase !== v.phase) {
+    if (v.phase === 'pick') { mode = 'move'; pick = stay(); sent = null }
+    stopAnim()
+    if (v.phase === 'show') animate(v.ev)
+    else draw()
+  } else if (v.phase !== 'show') draw()
+  render()
+}
+
+// ================= 棋盘 =================
+const board = $('board')
+const NS = 'http://www.w3.org/2000/svg'
+const el = (tag, attrs, parent = board) => {
+  const n = document.createElementNS(NS, tag)
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v)
+  parent.appendChild(n)
+  return n
+}
+const mid = c => c * 100 + 50
+const colorOf = id => COLORS[Math.max(0, view.order.indexOf(id)) % COLORS.length]
+let timers = []
+let revealed = false      // 揭晓动画里炮弹打出之后，才更新生命和战报
+const later = (ms, fn) => timers.push(setTimeout(fn, ms))
+function stopAnim() { timers.forEach(clearTimeout); timers = [] }
+
+function drawCells(inset, warn, path) {
+  const cells = {}
+  for (let y = 0; y < CONFIG.SIZE; y++) for (let x = 0; x < CONFIG.SIZE; x++) {
+    let c = 'cell'
+    if (!inside(x, y, inset)) c += ' gone'
+    else if (path.has(x + ',' + y)) c += ' path'
+    else if (warn && !inside(x, y, inset + 1)) c += ' warn'
+    cells[x + ',' + y] = el('rect', {x: x * 100 + 4, y: y * 100 + 4, width: 92, height: 92, rx: 14, class: c})
+  }
+  return cells
+}
+function token(id, at) {
+  const g = el('g', {class: 'tok' + (id === selfId ? ' me' : '')})
+  g.style.transform = `translate(${mid(at[0])}px, ${mid(at[1])}px)`
+  el('circle', {r: 36, fill: colorOf(id)}, g)
+  el('text', {y: 1}, g).textContent = id === selfId ? '我' : [...nameOf(id)][0] || '?'
+  return g
+}
+
+// 静止画面（选择阶段、结束后）
+function draw() {
+  board.textContent = ''
+  if (!view || view.phase === 'idle') { drawCells(0, false, new Set()); return }
+  const mine = picking() ? me() : null
+  const positions = Object.fromEntries(aliveIds(view).map(id => [id, [view.pl[id].x, view.pl[id].y]]))
+  let path = new Set()
+  if (mine && pick && pick.t === 'fire') path = new Set(trace(view, positions, mine.x, mine.y, pick.dx, pick.dy).cells.map(String))
+  const cells = drawCells(view.inset, view.phase === 'pick' && willShrink(view), path)
+  if (mine && mode === 'move') {
+    for (const [dx, dy] of MOVES) {
+      const x = mine.x + dx, y = mine.y + dy
+      if (!inside(x, y, view.inset)) continue
+      const chosen = pick && pick.t === 'move' && pick.dx === dx && pick.dy === dy
+      el('circle', {cx: mid(x), cy: mid(y), r: dx || dy ? 22 : 45, class: 'ring' + (chosen ? ' sel' : '')})
+      const c = cells[x + ',' + y]
+      c.classList.add('can')
+      c.addEventListener('click', () => setPick({t: 'move', dx, dy}))
+    }
+  }
+  for (const id of Object.keys(positions)) token(id, positions[id])      // 棋子画在圆圈上面
+}
+
+// 揭晓动画：先走位，再开炮，中弹闪烁，最后缩圈
+function animate(ev) {
+  board.textContent = ''
+  revealed = false
+  const inset = ev.shrunk ? view.inset - 1 : view.inset
+  drawCells(inset, ev.shrunk, new Set())
+  const toks = Object.fromEntries(Object.keys(ev.from).map(id => [id, token(id, ev.from[id])]))
+  board.getBoundingClientRect()                    // 让起点先生效，过渡动画才会播放
+  const moveTo = (id, at) => { if (toks[id]) toks[id].style.transform = `translate(${mid(at[0])}px, ${mid(at[1])}px)` }
+  later(150, () => Object.keys(ev.to).forEach(id => moveTo(id, ev.to[id])))
+  later(900, () => {
+    revealed = true
+    for (const s of ev.shots) {
+      const a = ev.to[s.by], b = s.cells[s.cells.length - 1]
+      if (a && b) el('line', {x1: mid(a[0]), y1: mid(a[1]), x2: mid(b[0]), y2: mid(b[1]), class: 'shot', stroke: colorOf(s.by)})
+    }
+    for (const id of ev.hits) {
+      if (!toks[id]) continue
+      toks[id].classList.add('hit')
+      el('text', {x: mid(ev.to[id][0]), y: mid(ev.to[id][1]) - 30, class: 'boom'}).textContent = '💥'
+    }
+    render()
+  })
+  later(2200, () => {
+    board.querySelectorAll('.shot,.boom').forEach(n => n.remove())
+    for (const id of ev.hits) if (ev.hp[id] <= 0 && toks[id]) toks[id].remove()
+    if (!ev.shrunk) return
+    board.querySelectorAll('.cell').forEach((c, i) => {
+      const x = i % CONFIG.SIZE, y = Math.floor(i / CONFIG.SIZE)
+      if (!inside(x, y, view.inset)) c.setAttribute('class', 'cell gone')
+    })
+    for (const f of ev.fell) { if (f.hp <= 0) toks[f.id] && toks[f.id].remove(); else { moveTo(f.id, f.to); toks[f.id].classList.add('hit') } }
+  })
+}
+
+// ================= 界面 =================
+function describe(ev) {
+  const lines = []
+  for (const id of ev.hits) lines.push(`${nameOf(id)} 中炮${ev.hp[id] <= 0 ? '，淘汰' : ''}`)
+  for (const f of ev.fell) lines.push(`${nameOf(f.id)} 掉出缩圈${f.hp <= 0 ? '，淘汰' : ''}`)
+  if (!lines.length) lines.push(ev.shots.length ? '全部打空！' : '没有人开炮')
+  if (ev.shrunk) lines.push('最外圈塌掉了')
+  return lines.join('\n')
+}
+function render() {
+  const v = view, n = players().length
+  const phase = v ? v.phase : null
+  const inGame = !!v && !!me()
+  const banner = $('banner'), sub = $('sub'), list = $('list')
+  banner.className = ''; sub.textContent = ''; list.textContent = ''
+  $('controls').hidden = !picking()
+  const startable = isHost() && (phase === 'idle' || phase === 'over')
+  $('start').hidden = !startable
+  if (startable) {
+    $('start').disabled = n < CONFIG.MIN_PLAYERS
+    $('start').textContent = n < CONFIG.MIN_PLAYERS ? `至少需要 ${CONFIG.MIN_PLAYERS} 人（现在 ${n} 人）` : phase === 'over' ? '再来一局' : '开始游戏'
+  }
+  $('title').textContent = !v || phase === 'idle' ? '准备中' : phase === 'over' ? '本局结束' : `第 ${phase === 'show' ? v.ev.turn : v.turn} 回合`
+  if (phase !== 'pick') { $('clock').textContent = !v || phase === 'idle' ? `${n} 人在场` : ''; $('clock').className = '' }
+  else tickClock()
+
+  if (v && phase !== 'idle') {
+    for (const id of v.order) {
+      let p = v.pl[id]
+      if (phase === 'show' && !revealed && v.ev.from[id]) {               // 还没打出炮弹：显示回合开始时的生命
+        const before = v.ev.hp[id] + (v.ev.hits.includes(id) ? 1 : 0)
+        p = {...p, hp: before}
+      }
+      const li = document.createElement('li')
+      const add = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; li.appendChild(s); return s }
+      add('dot', '').style.background = colorOf(id)
+      add('nm', nameOf(id) + (id === selfId ? '（我）' : ''))
+      if (phase === 'pick' && p.hp > 0 && v.ready.includes(id)) add('ok', '✓')
+      add('hp', p.gone ? '离开' : p.hp <= 0 ? '淘汰' : '❤'.repeat(p.hp) + '♡'.repeat(Math.max(0, CONFIG.LIVES - p.hp)))
+      if (p.hp <= 0) li.className = 'out'
+      list.appendChild(li)
+    }
+  }
+
+  if (!v) { banner.textContent = n < 2 ? '等其他玩家加入…' : '等待房主…'; return }
+  if (phase === 'idle') {
+    banner.textContent = isHost() ? '你是房主' : '等房主开始…'
+    sub.textContent = `${CONFIG.MIN_PLAYERS}–${CONFIG.MAX_PLAYERS} 人`
+  } else if (phase === 'pick') {
+    const done = !!sent && v.ready.includes(selfId)
+    if (!inGame) { banner.textContent = '本局进行中'; sub.textContent = '下一局加入' }
+    else if (me().hp <= 0) { banner.textContent = '你已淘汰'; sub.textContent = '观战中' }
+    else {
+      banner.textContent = done ? '已确定，等其他人…' : '秘密选择你的行动'
+      banner.className = done ? 'ok' : ''
+    }
+    if (willShrink(v)) sub.textContent += (sub.textContent ? '\n' : '') + '⚠️ 本回合结束时，闪红的格子会塌掉'
+  } else if (phase === 'show') {
+    banner.className = 'warn'
+    banner.textContent = '揭晓！'
+    sub.textContent = revealed ? describe(v.ev) : ''
+  } else {
+    const r = v.result
+    if (r.winners.length) { banner.className = 'ok'; banner.textContent = r.winners[0] === selfId ? '🏆 你赢了！' : `🏆 ${nameOf(r.winners[0])} 获胜` }
+    else { banner.className = 'warn'; banner.textContent = '🤝 平局' }
+    sub.textContent = {last: '活到了最后', mutual: '最后的人同归于尽', time: '回合用完，比剩余生命', left: '其他人离开了'}[r.why] || ''
+  }
+
+  if (picking()) {
+    const reload = me().reload
+    $('mMove').classList.toggle('sel', mode === 'move')
+    $('mFire').classList.toggle('sel', mode === 'fire')
+    $('mFire').disabled = reload
+    $('mFire').textContent = reload ? '⏳ 装填中' : '💥 开炮'
+    $('pad').hidden = mode !== 'fire'
+    document.querySelectorAll('#pad .btn').forEach(b => {
+      const [dx, dy] = DIRS[+b.dataset.i]
+      b.classList.toggle('sel', !!pick && pick.t === 'fire' && pick.dx === dx && pick.dy === dy)
+    })
+    $('hint').textContent = mode === 'move' ? '点棋盘上的圆圈移动，点自己就是原地不动' : '选一个方向，红色是弹道（先走位后开炮）'
+    const done = sameAct(pick, sent)
+    $('confirm').disabled = !pick || done
+    $('confirm').textContent = !pick ? '先选一个方向' : done ? '✅ 已确定（倒数结束前可改）' : sent ? '改成这个' : '✅ 确定'
+  }
+}
+function tickClock() {
+  if (!view || view.phase !== 'pick') return
+  const sec = Math.ceil(Math.max(0, endsAt - Date.now()) / 1000)
+  $('clock').textContent = `⏱ ${sec}`
+  $('clock').className = sec <= 5 ? 'low' : ''
+}
+
+for (let i = 0, cell = 0; cell < 9; cell++) {
+  if (cell === 4) { const s = document.createElement('span'); s.textContent = '●'; $('pad').appendChild(s); continue }
+  const k = i++
+  const b = document.createElement('button')
+  b.type = 'button'; b.className = 'btn'; b.textContent = ARROWS[k]; b.dataset.i = k
+  b.setAttribute('aria-label', '向 ' + ARROWS[k] + ' 开炮')
+  b.onclick = () => setPick({t: 'fire', dx: DIRS[k][0], dy: DIRS[k][1]})
+  $('pad').appendChild(b)
+}
+$('mMove').onclick = () => setMode('move')
+$('mFire').onclick = () => setMode('fire')
+$('confirm').onclick = submit
+$('start').onclick = startGame
+
+// ================= 定时器 =================
+let lastAsk = 0
+setInterval(() => {
+  checkHost()
+  const now = Date.now()
+  tickClock()
+  if (picking()) {
+    // 改过选择但没按确定：快到时间时按当前画面上的选择提交
+    if (pick && !sameAct(pick, sent) && endsAt - now < 900 && (pick.t === 'fire' || pick.dx || pick.dy)) submit()
+    else if (sent && !view.ready.includes(selfId) && now - sentAt > 2000) {          // 主机没收到就重发
+      sentAt = now
+      request({k: 'pick', sid: view.sid, g: view.g, turn: view.turn, a: sent})
+    }
+  }
+  if (H && H.game) {
+    if (H.showing && now >= deadline) endShow()
+    else if (!H.showing && H.game.phase === 'pick' && now > deadline + 700) reveal()   // 多等一点，容忍网络延迟
+  }
+  if (!H && selfId && peers.size && !view && now - lastAsk > 2000) { lastAsk = now; request({k: 'need'}) }
+}, 200)
+// 保底心跳：万一有状态消息丢了，几秒内补上
+setInterval(() => { if (H && peers.size) { H.ver++; quiet(stAct.send(publicState())) } }, 3000)
+
+// ================= 联机 =================
+function onJoin(id) {
+  if (!isId(id) || id === selfId || peers.has(id)) return
+  peers.add(id)
+  checkHost()
+  if (H) quiet(stAct.send(publicState(), {target: id}))
+  render()
+}
+function onLeave(id) {
+  if (!peers.delete(id)) return
+  lastNeed.delete(id)
+  const wasHost = !!H
+  checkHost()
+  if (wasHost && H) {
+    const s = H.game
+    if (s && s.pl[id] && !s.result) {
+      removePlayer(s, id)
+      delete H.choices[id]
+      if (s.result) H.showing = false
+      if (!s.result && !H.showing && allReady()) reveal()
+      else publish()
+    } else publish()
+  }
+  render()
+}
+
+function validState(d) {
+  if (!d || typeof d !== 'object' || typeof d.sid !== 'string' || !int(d.ver, 1, 1e9) || !int(d.g, 0, 1e6)) return false
+  if (!['idle', 'pick', 'show', 'over'].includes(d.phase) || !d.names || typeof d.names !== 'object') return false
+  if (d.phase === 'idle') return true
+  if (!int(d.turn, 1, 100) || !int(d.inset, 0, CONFIG.MAX_INSET)) return false
+  if (!Array.isArray(d.order) || d.order.length > CONFIG.MAX_PLAYERS || !d.order.every(isId) || !Array.isArray(d.ready)) return false
+  const cell = c => Array.isArray(c) && c.length === 2 && c.every(v => int(v, 0, CONFIG.SIZE - 1))
+  if (!d.pl || !d.order.every(id => d.pl[id] && cell([d.pl[id].x, d.pl[id].y]) && int(d.pl[id].hp, -2, CONFIG.LIVES))) return false
+  if (d.phase === 'show') {
+    const e = d.ev
+    if (!e || !e.from || !e.to || !e.hp || ![e.shots, e.hits, e.fell].every(Array.isArray)) return false
+    if (!Object.keys(e.from).every(id => d.order.includes(id) && cell(e.from[id]) && cell(e.to[id]))) return false
+    if (!e.shots.every(s => s && d.order.includes(s.by) && Array.isArray(s.cells) && s.cells.every(cell))) return false
+    if (!e.hits.every(id => e.to[id]) || !e.fell.every(f => f && d.order.includes(f.id) && cell(f.to))) return false
+  }
+  if (d.phase === 'over' && !(d.result && Array.isArray(d.result.winners))) return false
+  return true
+}
+
+draw()
+await createLobby({
+  gameId: 'predict-duel',
+  container: $('lobby'),
+  maxPlayers: CONFIG.MAX_PLAYERS,
+  onPeerJoin: onJoin,
+  onPeerLeave: onLeave,
+  setup(r) {
+    room = r
+    stAct = r.makeAction('st')
+    reqAct = r.makeAction('req')
+    Promise.resolve(r.getSelf()).then(s => { selfId = s.peerId; checkHost(); render() })
+    stAct.onMessage((d, {peerId}) => {
+      if (!selfId || isHost() || !peers.has(peerId) || peerId !== hostId() || !validState(d)) return
+      applyState(d)
+    })
+    reqAct.onMessage((d, {peerId}) => { if (peers.has(peerId)) hostRequest(peerId, d) })
+  }
+})
+</script>
+</body>
+</html>

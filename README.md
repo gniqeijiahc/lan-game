@@ -30,6 +30,7 @@ shared/
 games/
   registry.js         游戏清单（新增游戏在这里登记）
   rps/ connect-four/ draw/ quoridor/   各个游戏
+  predict-duel/       预判对决（2–6 人，同时秘密选移动或开炮，房主收选择并结算）：index.html、config.js 玩法参数、logic.js 规则
   undercover/         谁是卧底·画画版（3–10 人，房主发词计票）：index.html、config.js 玩法参数、words.js 相近词对、logic.js 规则
   reversi/            黑白棋（双人）：index.html 页面、logic.js 翻子规则
   take-last/          抢最后一个（双人）：index.html 页面、config.js 玩法参数（倒计时、可拿个数）、logic.js 规则函数
