@@ -13,5 +13,6 @@ export const GAMES = [
   {id: 'cut-circle', icon: '✂️⚪', name: '切圆', desc: '轮流划线把圆切小，小球在里面反弹还会变大，谁切到球谁输', players: '2 人', min: 2, max: 2, path: 'games/cut-circle/', appIcon: '✂️', colors: ['#4fd09a', '#1e9a72']},
   {id: 'reversi', icon: '⚫⚪', name: '黑白棋', desc: '夹住对方的棋子就翻成自己的颜色，最后子多的人赢', players: '2 人', min: 2, max: 2, path: 'games/reversi/', appIcon: '⚫', colors: ['#3fae6b', '#14532d']},
   {id: 'undercover', icon: '🕶️', name: '谁是卧底', desc: '轮流在同一张画布上各画一笔，投票找出拿到不同词的卧底', players: '3–10 人', min: 3, max: 10, path: 'games/undercover/', colors: ['#c05c7e', '#5b2a4f']},
-  {id: 'predict-duel', icon: '💥', name: '预判对决', desc: '大家同时秘密选移动或开炮，一起揭晓，活到最后的赢', players: '2–6 人', min: 2, max: 6, path: 'games/predict-duel/', colors: ['#ff7a45', '#a8231c']}
+  {id: 'predict-duel', icon: '💥', name: '预判对决', desc: '大家同时秘密选移动或开炮，一起揭晓，活到最后的赢', players: '2–6 人', min: 2, max: 6, path: 'games/predict-duel/', colors: ['#ff7a45', '#a8231c']},
+  {id: 'traffic-wave', icon: '🚗', name: '塞车浪', desc: '科普闯关：踩一脚刹车塞死整条路，再用你一辆车把塞车救回来', players: '1 人', min: 1, max: 1, path: 'games/traffic-wave/', colors: ['#f2b134', '#d9622b']}
 ]

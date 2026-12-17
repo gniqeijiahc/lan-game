@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>塞车浪</title>
+<link rel="stylesheet" href="../../shared/style.css">
+<style>
+  #head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  #title { font-weight:700; }
+  #clock { color:var(--muted); font-size:14px; font-variant-numeric:tabular-nums; }
+  #road { display:block; width:min(100%,340px); aspect-ratio:1; margin:6px auto; }
+  .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; text-align:center; }
+  .stats div { background:var(--bg); border-radius:10px; padding:6px 2px; }
+  .stats b { display:block; font-size:20px; line-height:1.2; font-variant-numeric:tabular-nums; }
+  .stats span { font-size:12px; color:var(--muted); }
+  #msg { margin:12px 0; min-height:72px; }
+  #msg h3 { font-size:17px; margin:0 0 4px; }
+  #msg p { margin:6px 0; font-size:15px; }
+  #msg ol { margin:6px 0; padding-left:22px; font-size:15px; }
+  #msg table { width:100%; border-collapse:collapse; font-size:14px; }
+  #msg td, #msg th { padding:6px 2px; border-bottom:1px solid var(--line); text-align:right; }
+  #msg td:first-child, #msg th:first-child { text-align:left; }
+  #btns { display:flex; flex-direction:column; gap:8px; }
+  #btns button { min-height:52px; padding:10px; border:0; border-radius:14px; background:var(--accent); color:#fff;
+    font:inherit; font-weight:700; cursor:pointer; touch-action:manipulation; }
+  #btns button.brake { background:var(--bad); min-height:64px; font-size:20px; }
+  #btns button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); font-weight:400; }
+  #drive { margin-top:4px; }
+  #drive .lab { display:flex; justify-content:space-between; align-items:baseline; }
+  #drive .lab b { font-size:26px; font-variant-numeric:tabular-nums; }
+  #speed { width:100%; height:48px; margin:0; accent-color:var(--accent); }
+  .nudge { display:flex; gap:8px; }
+  .nudge button { flex:1; min-height:48px; border-radius:12px; border:1px solid var(--line); background:transparent;
+    color:var(--text); font:inherit; touch-action:manipulation; cursor:pointer; }
+  #warn { min-height:22px; font-size:14px; color:var(--bad); text-align:center; margin:4px 0; }
+  .prog { height:8px; border-radius:4px; background:var(--bg); overflow:hidden; }
+  .prog i { display:block; height:100%; width:0; background:var(--ok); }
+  #st { display:block; width:100%; height:170px; border-radius:10px; background:var(--bg); }
+  .axis { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-top:4px; }
+  .legend { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); margin-top:8px; }
+  .legend i { flex:1; height:8px; border-radius:4px;
+    background:linear-gradient(90deg,hsl(0 75% 48%),hsl(60 75% 45%),hsl(130 65% 40%)); }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" id="back" href="../../">← 返回游戏厅</a>
+  <h1>🚗 塞车浪</h1>
+  <div id="lobby" hidden></div>
+
+  <div class="card">
+    <div id="head"><span id="title"></span><span id="clock"></span></div>
+    <canvas id="road" aria-label="环形公路俯视图"></canvas>
+    <div class="stats">
+      <div><b id="sMe"></b><span>你的车速 km/h</span></div>
+      <div><b id="sAvg"></b><span>全路平均 km/h</span></div>
+      <div><b id="sStop"></b><span>停着的车</span></div>
+    </div>
+    <div class="legend">停<i></i>快</div>
+    <div id="msg" aria-live="polite"></div>
+    <div id="drive" hidden>
+      <div class="lab"><span>你的定速</span><span><b id="tv"></b> km/h</span></div>
+      <input type="range" id="speed" min="0" max="25" step="0.5" aria-label="你的定速">
+      <div class="nudge"><button type="button" data-d="-1">− 慢一点</button><button type="button" data-d="1">＋ 快一点</button></div>
+      <div id="warn"></div>
+      <div class="muted" style="margin-bottom:6px">全路平稳度</div>
+      <div class="prog"><i id="prog"></i></div>
+    </div>
+    <div id="btns" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:6px">📈 时空图</div>
+    <canvas id="st" aria-label="时空图：横轴时间，纵轴路上的位置，颜色表示车速"></canvas>
+    <div class="axis"><span>← 之前</span><span>↑ 车往上开</span><span>现在 →</span></div>
+    <div class="muted" style="margin-top:6px">每条线是一辆车，白线是你。<b>红色带子往右下斜 = 塞车点在往后退。</b></div>
+  </div>
+</main>
+
+<script type="module">
+import {createLobby} from '../../shared/lobby.js'
+import {P, createSim, step, stats, gapOf} from './logic.js'
+
+const $ = id => document.getElementById(id)
+$('back').href = '../../' + location.search
+// 单人游戏，不需要联机；被大厅内嵌时仍要和大厅握手（高度、观战画面）
+if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !== window)
+  createLobby({gameId: 'traffic-wave', container: $('lobby')})
+
+const RATE = 2            // 模拟时间是现实的 2 倍
+const CALM = 1.5, HOLD = 4
+let sim, phase, mark, calm, forcedCount, wasForced, jamStats, t0, running
+
+const kmh = v => (v * 3.6).toFixed(0)
+const color = v => { const k = Math.min(v / 5.5, 1); return `hsl(${130 * k} 72% ${48 - 8 * k}%)` }
+
+function show(html, buttons = []) {
+  $('msg').innerHTML = html          // 只放本页写死的文字和本地算出的数字
+  const box = $('btns'); box.textContent = ''
+  for (const [text, fn, cls] of buttons) {
+    const b = document.createElement('button')
+    b.type = 'button'; b.textContent = text; b.className = cls || ''; b.onclick = fn
+    box.appendChild(b)
+  }
+}
+
+function go(next) {
+  phase = next
+  $('drive').hidden = next !== 'drive'
+  $('clock').textContent = ''
+  running = true
+  if (next === 'calm') {
+    sim = createSim(); clearST()
+    $('title').textContent = '第 1 关 · 你是罪人'
+    show(`<p>22 辆车，一条圆形的路。没有红灯、没有事故、没有路口，大家开得很顺。</p>
+      <p><b>白框那辆是你。</b>踩一下刹车，就 1 秒，看看会怎样。</p>`,
+      [['🛑 踩一下刹车', () => go('braked'), 'brake']])
+  } else if (next === 'braked') {
+    sim.mode = 'brake'; sim.brakeLeft = 1.2; mark = sim.t
+    show(`<p>你松开了，你已经正常开车了。</p><p>盯着<b>你后面的车</b>……</p>`)
+  } else if (next === 'guess') {
+    show(`<h3>塞起来了</h3><p>先猜一下：那一团红色的塞车点，会往哪里移动？</p>`, [
+      ['跟着车往前走', () => answer(false), 'ghost'],
+      ['停在原地不动', () => answer(false), 'ghost'],
+      ['往后走，跟车相反', () => answer(true), 'ghost']])
+  } else if (next === 'why') {
+    $('title').textContent = '原理'
+    show(`<h3>这就是塞车浪</h3>
+      <ol>
+        <li>你轻踩一下刹车</li>
+        <li>后车要时间反应，等他减速时距离已经变短，只好<b>踩更重</b></li>
+        <li>再后面那辆踩得更更重……直到有人<b>完全停下</b></li>
+        <li>最前面的车开走，最后面又有新车撞上队尾，所以<b>塞车点往后退</b></li>
+      </ol>
+      <p>你那 1 秒早就结束了，浪却会一直转下去。下面的时空图可以看到它。</p>`,
+      [['第 2 关：把它救回来 →', () => go('ready')]])
+  } else if (next === 'ready') {
+    sim = createSim(); clearST()
+    sim.mode = 'brake'; sim.brakeLeft = 1.2
+    for (let k = 0; k < 150 / P.dt; k++) { step(sim); if (k % 10 === 0) pushST() }
+    jamStats = measure(sim)
+    running = false
+    $('title').textContent = '第 2 关 · 破浪者'
+    show(`<p>路已经塞成这样了。你不能叫别人做任何事，只能控制<b>你这一辆车的车速</b>。</p>
+      <p>目标：让 22 辆车重新顺起来。</p>`, [['开始', () => go('drive')]])
+  } else if (next === 'drive') {
+    sim.mode = 'cruise'; sim.target = 25 / 3.6
+    $('speed').value = 25; setTarget()
+    calm = 0; forcedCount = 0; wasForced = false; t0 = sim.t
+    show('', [['重来这一关', () => go('ready'), 'ghost']])
+  }
+}
+
+function answer(right) {
+  go('why')
+  $('msg').insertAdjacentHTML('afterbegin', right
+    ? '<p style="color:var(--ok)"><b>✅ 答对了，它往后走。</b></p>'
+    : '<p style="color:var(--bad)"><b>❌ 其实它往后走。</b>看路上：车往前开，红色那团往反方向退。</p>')
+}
+
+// 用 30 秒（模拟时间）的副本量出平均表现，不影响正在显示的路
+function measure(s) {
+  const c = structuredClone(s); let avg = 0, stopped = 0, n = 0
+  for (let k = 0; k < 30 / P.dt; k++) { step(c); const q = stats(c); avg += q.avg; stopped += q.stopped; n++ }
+  return {avg: avg / n, stopped: stopped / n}
+}
+
+function win() {
+  phase = 'won'
+  $('drive').hidden = true
+  const now = stats(sim), secs = Math.round(sim.t - t0)
+  $('title').textContent = '🎉 浪没了'
+  show(`<table>
+      <tr><th></th><th>你来之前</th><th>现在</th></tr>
+      <tr><td>停着的车</td><td>约 ${Math.round(jamStats.stopped)} 辆</td><td>${now.stopped} 辆</td></tr>
+      <tr><td>全路平均车速</td><td>${kmh(jamStats.avg)} km/h</td><td>${kmh(now.avg)} km/h</td></tr>
+    </table>
+    <p>用了 ${secs} 秒，被逼急刹 ${forcedCount} 次。</p>
+    <h3>为什么有用？</h3>
+    <p>浪能传下去，是因为每个人都<b>复制前车的急刹</b>。你定速慢慢开，前面留出一大段空位：前车停，你用空位接住，不用停。你不停，你后面的人也就不用停，浪传到你这里就断了。</p>
+    <p><b>现实版口诀：看远、早松油、留空位、匀速开。</b></p>`,
+    [['等等，平均不是变慢了？', free], ['再救一次', () => go('ready'), 'ghost'], ['回到第 1 关', () => go('calm'), 'ghost']])
+}
+
+function free() {
+  phase = 'free'
+  $('drive').hidden = false; $('warn').textContent = ''; $('prog').style.width = '100%'
+  $('title').textContent = '加分 · 慢就是快'
+  show(`<p>刚才慢，是因为<b>你</b>定得慢。现在浪没了，按「快一点」，<b>每次加 1、等几秒再加</b>，慢慢加到 14。</p>
+    <p>看全路平均能不能超过塞车时的 <b>${kmh(jamStats.avg)} km/h</b>，而且没有一辆车停下。</p>`,
+    [['再救一次', () => go('ready'), 'ghost'], ['回到第 1 关', () => go('calm'), 'ghost']])
+}
+
+function setTarget() {
+  const k = +$('speed').value
+  sim.target = k / 3.6; $('tv').textContent = k
+}
+$('speed').oninput = setTarget
+document.querySelectorAll('.nudge button').forEach(b => b.onclick = () => {
+  $('speed').value = +$('speed').value + +b.dataset.d; setTarget()
+})
+
+// ---------- 画路 ----------
+function fit(cv) {
+  const d = Math.min(devicePixelRatio || 1, 2), w = Math.round(cv.clientWidth * d), h = Math.round(cv.clientHeight * d)
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h }
+  return cv.getContext('2d')
+}
+function drawRoad() {
+  const cv = $('road'), c = fit(cv), W = cv.width
+  c.clearRect(0, 0, W, W)
+  const R = W * .415, road = W * .105, m = W / 2
+  c.beginPath(); c.arc(m, m, R, 0, 7); c.lineWidth = road; c.strokeStyle = 'rgba(128,128,128,.22)'; c.stroke()
+  const len = 2 * Math.PI * R / P.L * P.LEN, wid = road * .56
+  for (let i = P.N - 1; i >= 0; i--) {
+    const ang = -sim.x[i] / P.L * 2 * Math.PI + Math.PI / 2   // 逆时针行驶，起点在下方
+    c.save(); c.translate(m + R * Math.cos(ang), m + R * Math.sin(ang)); c.rotate(ang - Math.PI / 2)
+    c.beginPath(); c.roundRect(-len / 2, -wid / 2, len, wid, wid * .3)
+    c.fillStyle = color(sim.v[i]); c.fill()
+    c.fillStyle = 'rgba(255,255,255,.75)'; c.fillRect(len * .18, -wid * .32, len * .14, wid * .64)  // 挡风玻璃 = 车头
+    if (sim.acc[i] < -1.5) { c.fillStyle = '#ff2b2b'
+      for (const y of [-wid * .3, wid * .3]) { c.beginPath(); c.arc(-len / 2, y, wid * .14, 0, 7); c.fill() } }
+    if (i === 0) { c.beginPath(); c.roundRect(-len / 2 - 4, -wid / 2 - 4, len + 8, wid + 8, wid * .4)
+      c.lineWidth = Math.max(2, W * .008); c.strokeStyle = getComputedStyle(document.body).color; c.stroke() }
+    c.restore()
+  }
+  const g = gapOf(sim, 0)
+  c.fillStyle = getComputedStyle(document.body).color; c.textAlign = 'center'
+  c.font = `${W * .04}px system-ui`; c.fillText('你前面的空位', m, m - W * .06)
+  c.font = `700 ${W * .1}px system-ui`; c.fillText(Math.max(g, 0).toFixed(0) + ' 米', m, m + W * .055)
+}
+
+// ---------- 时空图 ----------
+const stBuf = document.createElement('canvas'); stBuf.width = 360; stBuf.height = 170
+const sc = stBuf.getContext('2d')
+function clearST() { sc.clearRect(0, 0, 360, 170) }
+function pushST() {
+  sc.globalCompositeOperation = 'copy'; sc.drawImage(stBuf, -1, 0)
+  sc.globalCompositeOperation = 'source-over'
+  for (let i = P.N - 1; i >= 0; i--) {
+    sc.fillStyle = i ? color(sim.v[i]) : '#fff'
+    sc.fillRect(359, 168 - Math.round(sim.x[i] / P.L * 168), 1, 2)
+  }
+}
+function drawST() {
+  const cv = $('st'), c = fit(cv)
+  c.clearRect(0, 0, cv.width, cv.height); c.drawImage(stBuf, 0, 0, cv.width, cv.height)
+}
+
+// ---------- 主循环 ----------
+let last = performance.now(), acc = 0, n = 0
+function frame(now) {
+  if (running) acc += Math.min(now - last, 100) / 1000 * RATE
+  last = now
+  while (acc >= P.dt) {
+    acc -= P.dt; step(sim)
+    if (++n % 10 === 0) pushST()
+    if (phase === 'drive') {
+      if (sim.forced && !wasForced) forcedCount++
+      wasForced = sim.forced
+      const z = stats(sim)
+      calm = z.spread < CALM && z.avg > 1.5 ? calm + P.dt : 0   // 全部停死不算救回来
+      if (calm >= HOLD) { win(); break }
+    }
+  }
+  const q = stats(sim)
+  if (phase === 'braked' && q.stopped >= 3 && sim.t - mark > 30) go('guess')
+  if (phase === 'drive') {
+    const el = sim.t - t0
+    $('clock').textContent = Math.floor(el) + ' 秒'
+    $('warn').textContent = sim.forced ? '⚠️ 太快了，你被前车逼着急刹（你也成了浪的一部分）' : ''
+    $('prog').style.width = Math.max(0, Math.min(1, 1 - (q.spread - CALM) / 8)) * 100 + '%'
+    const tip = el < 40 ? '<p>现在你定得很快，等于「前车一动就追上去」。看看有没有用。</p>'
+      : el < 90 ? '<p>💡 提示：追上去也只是再停一次。试试<b>开慢一点</b>。</p>'
+      : '<p>💡 提示：定在 <b>8 km/h</b> 左右，然后<b>什么都别做</b>，等。</p>'
+    if ($('msg').innerHTML !== tip) $('msg').innerHTML = tip
+  }
+  $('sMe').textContent = kmh(sim.v[0]); $('sAvg').textContent = kmh(q.avg); $('sStop').textContent = q.stopped
+  drawRoad(); drawST()
+  requestAnimationFrame(frame)
+}
+go('calm')
+requestAnimationFrame(frame)
+</script>
+</body>
+</html>
